@@ -174,6 +174,19 @@ HVIDEO VIDEO_Open(HVIDEO hVideo, const char* vertShader, const char* fragShader)
         return NULL;
     }
 
+    if (gGLRendGLES2) {
+        hVideo->maxSamples = 0;
+        hVideo->maxAnisotropy = 1.0f;
+        if (!GLES2_CompileDefaultShader(hVideo))
+            return NULL;
+        if (!GLES2_CompileBRenderShader(hVideo)) {
+            glDeleteProgram(hVideo->defaultProgram.program);
+            return NULL;
+        }
+        GL_CHECK_ERROR();
+        return hVideo;
+    }
+
     glGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &hVideo->maxUniformBlockSize);
     glGetIntegerv(GL_MAX_UNIFORM_BUFFER_BINDINGS, &hVideo->maxUniformBufferBindings);
     glGetIntegerv(GL_MAX_VERTEX_UNIFORM_BLOCKS, &hVideo->maxVertexUniformBlocks);
@@ -205,6 +218,11 @@ void VIDEO_Close(HVIDEO hVideo) {
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    if (gGLRendGLES2) {
+        GLES2_FreePrograms(hVideo);
+        glDeleteProgram(hVideo->defaultProgram.program);
+        return;
+    }
     glBindBuffer(GL_UNIFORM_BUFFER, 0);
 
     if (hVideo->brenderProgram.blockIndexScene != GL_INVALID_INDEX)

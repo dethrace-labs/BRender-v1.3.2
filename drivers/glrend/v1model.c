@@ -356,7 +356,10 @@ void StoredGLRenderGroup(br_geometry_stored* self, br_renderer* renderer, const 
     BrVector4Set(&model.clear_colour, colour_target->asBack.clearColour[0], colour_target->asBack.clearColour[1],
         colour_target->asBack.clearColour[2], colour_target->asBack.clearColour[3]);
 
-    glBufferData(GL_UNIFORM_BUFFER, sizeof(model), &model, GL_STATIC_DRAW);
+    if (gGLRendGLES2)
+        GLES2_UploadModel(hVideo, &model);
+    else
+        glBufferData(GL_UNIFORM_BUFFER, sizeof(model), &model, GL_STATIC_DRAW);
     glDrawElements(GL_TRIANGLES, groupinfo->count, GL_UNSIGNED_SHORT, groupinfo->offset);
 
     renderer->scene_stats.face_group_count++;

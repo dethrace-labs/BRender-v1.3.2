@@ -105,6 +105,7 @@ set(GLREND_FILES
         glassert.h
 
         glad.c
+        gles2.c
         )
 
 set(INC_FILES
