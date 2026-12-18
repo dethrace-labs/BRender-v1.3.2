@@ -96,8 +96,12 @@ static void BR_CMETHOD_DECL(br_renderer_gl, sceneBegin)(br_renderer* self) {
     StateGLUpdateScene(&self->state.cache, self->state.current);
 
     glUseProgram(hVideo->brenderProgram.program);
-    glBindBufferBase(GL_UNIFORM_BUFFER, hVideo->brenderProgram.blockBindingScene, hVideo->brenderProgram.uboScene);
-    glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(self->state.cache.scene), &self->state.cache.scene);
+    if (gGLRendGLES2) {
+        GLES2_UploadScene(hVideo, &self->state.cache.scene);
+    } else {
+        glBindBufferBase(GL_UNIFORM_BUFFER, hVideo->brenderProgram.blockBindingScene, hVideo->brenderProgram.uboScene);
+        glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(self->state.cache.scene), &self->state.cache.scene);
+    }
 
     // OpenGL upside downness
     if (colour_target->pm_base_y != 0) {
@@ -112,10 +116,11 @@ static void BR_CMETHOD_DECL(br_renderer_gl, sceneBegin)(br_renderer* self) {
     glViewport(colour_target->pm_base_x * rx + x, base_y *ry + y, colour_target->pm_width * rx, colour_target->pm_height * ry);
 
     /* Bind the model UBO here, it's faster than doing it for each model group */
-    glBindBufferBase(GL_UNIFORM_BUFFER, hVideo->brenderProgram.blockBindingModel, hVideo->brenderProgram.uboModel);
+    if (!gGLRendGLES2)
+        glBindBufferBase(GL_UNIFORM_BUFFER, hVideo->brenderProgram.blockBindingModel, hVideo->brenderProgram.uboModel);
     glUniform1i(hVideo->brenderProgram.uniforms.main_texture, hVideo->brenderProgram.mainTextureBinding);
 
-    if (self->pixelmap->msaa_samples)
+    if (self->pixelmap->msaa_samples && !gGLRendGLES2)
         glEnable(GL_MULTISAMPLE);
 
 
@@ -130,10 +135,11 @@ void BR_CMETHOD_DECL(br_renderer_gl, sceneEnd)(br_renderer* self) {
     glDisable(GL_BLEND);
 
     glBindTexture(GL_TEXTURE_2D, 0);
-    glBindBuffer(GL_UNIFORM_BUFFER, 0);
+    if (!gGLRendGLES2)
+        glBindBuffer(GL_UNIFORM_BUFFER, 0);
     glBindVertexArray(0);
 
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    GLScreen_Bind(self->pixelmap->screen);
     glUseProgram(0);
     self->has_begun = 0;
     GL_CHECK_ERROR();

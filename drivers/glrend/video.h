@@ -11,51 +11,6 @@ extern "C" {
 
 #define BR_STATIC_ASSERT(cond, msg) _Static_assert((cond), msg)
 
-typedef struct _VIDEO {
-    GLint maxUniformBlockSize;
-    GLint maxUniformBufferBindings;
-    GLint maxVertexUniformBlocks;
-    GLint maxFragmentUniformBlocks;
-    GLint maxSamples;
-    GLfloat maxAnisotropy;
-
-    struct {
-        GLuint program;
-        GLint aPosition;     /* Position, vec3 */
-        GLint aColour;       /* Colour, vec3 */
-        GLint aUV;           /* UV, vec2 */
-        GLint uSampler;      /* Sampler, sampler2D */
-        GLint uMVP;          /* Model-View-Projection Matrix, mat4 */
-        GLint uFlipVertically;
-        GLint uDiscardPurplePixels;
-    } defaultProgram;
-
-    struct {
-        GLuint program;
-
-        struct {
-            GLint aPosition; /* Vectex Position, vec3 */
-            GLint aUV;       /* UV, vec2 */
-            GLint aNormal;   /* Vertex Normal, vec3 */
-            GLint aColour;   /* Vertex colour, vec4 */
-        } attributes;
-
-        struct {
-            GLint main_texture; /* sampler2D */
-        } uniforms;
-
-        GLuint uboScene;
-        GLuint blockIndexScene;
-        GLuint blockBindingScene;
-
-        GLuint uboModel;
-        GLuint blockIndexModel;
-        GLuint blockBindingModel;
-
-        GLint mainTextureBinding;
-    } brenderProgram;
-} VIDEO, *HVIDEO;
-
 #pragma pack(push, 16)
 /* std140-compatible light structure */
 typedef struct shader_data_light {
@@ -120,6 +75,89 @@ typedef struct shader_data_model {
 
 } shader_data_model;
 #pragma pack(pop)
+
+/* GLES 2.0 shader variants (gles2.c) */
+#define ES2_KEY_ENV_MASK 3 /* 0: model uv, 1: environment (local eye), 2: environment (infinite eye) */
+#define ES2_KEY_FOG 4
+#define ES2_KEY_CLIP 8
+#define ES2_KEY_TEX 16
+#define ES2_KEY_KEY 32
+#define ES2_NUM_PROGRAMS 64
+
+typedef struct es2_values {
+    float model_view[16], projection[16], projection_brender[16], map_transform[16], environment[16];
+    float cmul[3], cadd[3], use_vcol, alpha;
+    float eye_m[4];
+    float fog_colour[3], fog_density;
+} es2_values;
+
+typedef struct es2_program {
+    GLuint program;
+    int failed;
+    int valid;
+    unsigned int scene_version;
+    struct {
+        GLint model_view, projection, projection_brender, clip_planes, cmul, cadd, use_vcol, alpha;
+        GLint eye_m, environment, map_transform, fog_colour, fog_density, hither_z, yon_z;
+    } loc;
+    es2_values last;
+} es2_program;
+
+typedef struct _VIDEO {
+    GLint maxUniformBlockSize;
+    GLint maxUniformBufferBindings;
+    GLint maxVertexUniformBlocks;
+    GLint maxFragmentUniformBlocks;
+    GLint maxSamples;
+    GLfloat maxAnisotropy;
+
+    struct {
+        GLuint program;
+        GLint aPosition;     /* Position, vec3 */
+        GLint aColour;       /* Colour, vec3 */
+        GLint aUV;           /* UV, vec2 */
+        GLint uSampler;      /* Sampler, sampler2D */
+        GLint uMVP;          /* Model-View-Projection Matrix, mat4 */
+        GLint uFlipVertically;
+        GLint uDiscardPurplePixels;
+    } defaultProgram;
+
+    struct {
+        GLuint program;
+
+        struct {
+            GLint aPosition; /* Vectex Position, vec3 */
+            GLint aUV;       /* UV, vec2 */
+            GLint aNormal;   /* Vertex Normal, vec3 */
+            GLint aColour;   /* Vertex colour, vec4 */
+        } attributes;
+
+        struct {
+            GLint main_texture; /* sampler2D */
+        } uniforms;
+
+        GLuint uboScene;
+        GLuint blockIndexScene;
+        GLuint blockBindingScene;
+
+        GLuint uboModel;
+        GLuint blockIndexModel;
+        GLuint blockBindingModel;
+
+        GLint mainTextureBinding;
+    } brenderProgram;
+
+    /* GLES 2.0 path (gles2.c): plain uniforms instead of the uniform blocks, one program per variant */
+    struct {
+        es2_program prog[ES2_NUM_PROGRAMS];
+        es2_program* current;
+        float clip_planes[6 * 4];
+        int num_clip_planes;
+        float hither_z, yon_z;
+        int scene_has_lights;
+        unsigned int scene_version;
+    } es2;
+} VIDEO, *HVIDEO;
 
 #ifdef __cplusplus
 };
