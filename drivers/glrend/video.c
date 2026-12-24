@@ -184,6 +184,17 @@ HVIDEO VIDEO_Open(HVIDEO hVideo, const char* vertShader, const char* fragShader)
         glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &hVideo->maxAnisotropy);
     }
 
+    glGetFloatv(GL_ALIASED_LINE_WIDTH_RANGE, hVideo->lineWidthRange);
+    if (!glContextIsOpenGLES()) {
+        GLint flags;
+
+        /* Forward-compatible contexts reject line widths above 1.0 */
+        glGetIntegerv(GL_CONTEXT_FLAGS, &flags);
+        if (flags & GL_CONTEXT_FLAG_FORWARD_COMPATIBLE_BIT) {
+            hVideo->lineWidthRange[1] = 1.0f;
+        }
+    }
+
     if (!VIDEOI_CompileDefaultShader(hVideo)) {
         return NULL;
     }
@@ -192,6 +203,11 @@ HVIDEO VIDEO_Open(HVIDEO hVideo, const char* vertShader, const char* fragShader)
         glDeleteProgram(hVideo->defaultProgram.program);
         return NULL;
     }
+
+    glGenBuffers(1, &hVideo->lines.vbo_posn);
+    glGenBuffers(1, &hVideo->lines.vbo);
+    hVideo->lines.vao = GeometryStoredGLCreateVAO(hVideo, hVideo->lines.vbo_posn, hVideo->lines.vbo, 0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
 
     GL_CHECK_ERROR();
     return hVideo;
@@ -206,6 +222,10 @@ void VIDEO_Close(HVIDEO hVideo) {
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     glBindBuffer(GL_UNIFORM_BUFFER, 0);
+
+    glDeleteVertexArrays(1, &hVideo->lines.vao);
+    glDeleteBuffers(1, &hVideo->lines.vbo_posn);
+    glDeleteBuffers(1, &hVideo->lines.vbo);
 
     if (hVideo->brenderProgram.blockIndexScene != GL_INVALID_INDEX)
         glDeleteBuffers(1, &hVideo->brenderProgram.uboScene);
