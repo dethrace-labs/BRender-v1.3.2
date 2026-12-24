@@ -3,6 +3,7 @@
  */
 #include "brassert.h"
 #include "drv.h"
+#include <math.h>
 #include <string.h>
 
 static void apply_blend_mode(state_stack* self) {
@@ -289,13 +290,15 @@ static void apply_stored_properties(HVIDEO hVideo, state_stack* state, uint32_t 
     GL_CHECK_ERROR();
 }
 
-void StoredGLRenderGroup(br_geometry_stored* self, br_renderer* renderer, const gl_groupinfo* groupinfo) {
+/*
+ * Binds the vertex array object vao and applies the state of a group, ready for a draw call
+ */
+static void apply_group_state(br_renderer* renderer, br_renderer_state_stored* stored,
+    br_renderer_state_stored* default_state, GLuint vao) {
     state_cache* cache = &renderer->state.cache;
     br_device_pixelmap* screen = renderer->pixelmap->screen;
     br_device_pixelmap* colour_target = renderer->state.current->output.colour;
     HVIDEO hVideo = &screen->asFront.video;
-    br_renderer_state_stored* stored = groupinfo->stored;
-    br_boolean unlit;
     shader_data_model model;
 
     ASSERT(screen->use_type == BRT_NONE);
@@ -331,7 +334,7 @@ void StoredGLRenderGroup(br_geometry_stored* self, br_renderer* renderer, const 
     model.environment_matrix = cache->model.environment;
     model.eye_m = cache->model.eye_m;
 
-    glBindVertexArray(self->gl_vao);
+    glBindVertexArray(vao);
 
     if (stored) {
         // jeff: disable culling to match behavior of existing hardware drivers
@@ -340,15 +343,15 @@ void StoredGLRenderGroup(br_geometry_stored* self, br_renderer* renderer, const 
     } else {
         /* If there's no stored state, apply all states from global. */
         GLuint default_tex;
-        if (groupinfo->default_state->state.prim.colour_map) {
-            default_tex = groupinfo->default_state->state.prim.colour_map->gl_tex;
+        if (default_state->state.prim.colour_map) {
+            default_tex = default_state->state.prim.colour_map->gl_tex;
         } else {
             default_tex = screen->asFront.tex_white;
         }
 
-        renderer->state.current->surface = groupinfo->default_state->state.surface;
-        renderer->state.current->prim = groupinfo->default_state->state.prim;
-        renderer->state.current->cull = groupinfo->default_state->state.cull;
+        renderer->state.current->surface = default_state->state.surface;
+        renderer->state.current->prim = default_state->state.prim;
+        renderer->state.current->cull = default_state->state.cull;
         // Jeff: disable culling to match behavior of existing hardware drivers
         apply_stored_properties(hVideo, renderer->state.current, MASK_STATE_PRIMITIVE | MASK_STATE_SURFACE /*| MASK_STATE_CULL */, &model, default_tex);
     }
@@ -357,11 +360,91 @@ void StoredGLRenderGroup(br_geometry_stored* self, br_renderer* renderer, const 
         colour_target->asBack.clearColour[2], colour_target->asBack.clearColour[3]);
 
     glBufferData(GL_UNIFORM_BUFFER, sizeof(model), &model, GL_STATIC_DRAW);
+}
+
+void StoredGLRenderGroup(br_geometry_stored* self, br_renderer* renderer, const gl_groupinfo* groupinfo) {
+    apply_group_state(renderer, groupinfo->stored, groupinfo->default_state, self->gl_vao);
     glDrawElements(GL_TRIANGLES, groupinfo->count, GL_UNSIGNED_SHORT, groupinfo->offset);
 
     renderer->scene_stats.face_group_count++;
     renderer->scene_stats.triangles_rendered_count += groupinfo->group->nfaces;
     renderer->scene_stats.triangles_drawn_count += groupinfo->group->nfaces;
     renderer->scene_stats.vertices_rendered_count += groupinfo->group->nfaces * 3;
+    GL_CHECK_ERROR();
+}
+
+/*
+ * Renders the edges of a prepared model as lines (BR_RSTYLE_EDGES), each edge once. Edges marked coplanar
+ * (BR_FACEF_COPLANAR_*) are not drawn. Lines are scaled with the viewport, so that a line is one pixel wide
+ * at the resolution of the pixelmap being rendered to. Unlike faces, lines are never deferred to the order
+ * table: they are drawn straight away.
+ */
+void V1ModelGLRenderEdges(br_renderer* renderer, const struct v11model* model, br_renderer_state_stored* default_state) {
+    HVIDEO hVideo = &renderer->pixelmap->screen->asFront.video;
+    int x, y;
+    float width_m, height_m, width;
+
+    DevicePixelmapGLGetViewport(renderer->pixelmap->screen, &x, &y, &width_m, &height_m);
+    width = roundf(fminf(width_m, height_m));
+    width = fminf(width, hVideo->lineWidthRange[1]);
+    width = fmaxf(width, hVideo->lineWidthRange[0]);
+    glLineWidth(width);
+
+    for (br_uint_16 g = 0; g < model->ngroups; ++g) {
+        const struct v11group* gp = model->groups + g;
+        br_size_t max_vertices = (br_size_t)gp->nedges * 2;
+        br_size_t drawn_size = ((br_size_t)gp->nedges + 15) & ~(br_size_t)15;
+        br_uint_8* drawn;
+        br_vector3_f* posn;
+        gl_vertex_f* vtx;
+        GLsizei count = 0;
+
+        drawn = BrScratchAllocate(drawn_size + max_vertices * (sizeof(br_vector3_f) + sizeof(gl_vertex_f)));
+        posn = (br_vector3_f*)(drawn + drawn_size);
+        vtx = (gl_vertex_f*)(posn + max_vertices);
+        BrMemSet(drawn, 0, gp->nedges);
+
+        for (br_uint_16 f = 0; f < gp->nfaces; ++f) {
+            for (int e = 0; e < 3; ++e) {
+                br_uint_16 edge = gp->edges[f].v[e];
+
+                /* Edge numbers start at 1, 0 marks a coplanar edge */
+                if (edge == 0 || drawn[edge]) {
+                    continue;
+                }
+                drawn[edge] = 1;
+                for (int k = 0; k < 2; ++k, ++count) {
+                    br_uint_16 v = gp->vertex_numbers[f].v[(e + k) % 3];
+
+                    posn[count] = *(br_vector3_f*)(gp->position + v);
+                    vtx[count].map = *(br_vector2_f*)(gp->map + v);
+                    vtx[count].n = *(br_vector3_f*)(gp->normal + v);
+                    vtx[count].c.v[0] = BR_RED(gp->vertex_colours[v]) / 255.0f;
+                    vtx[count].c.v[1] = BR_GRN(gp->vertex_colours[v]) / 255.0f;
+                    vtx[count].c.v[2] = BR_BLU(gp->vertex_colours[v]) / 255.0f;
+                    vtx[count].c.v[3] = BR_ALPHA(gp->vertex_colours[v]) / 255.0f;
+                }
+            }
+        }
+
+        if (count == 0) {
+            BrScratchFree(drawn);
+            continue;
+        }
+
+        glBindBuffer(GL_ARRAY_BUFFER, hVideo->lines.vbo_posn);
+        glBufferData(GL_ARRAY_BUFFER, count * sizeof(br_vector3_f), posn, GL_STREAM_DRAW);
+        glBindBuffer(GL_ARRAY_BUFFER, hVideo->lines.vbo);
+        glBufferData(GL_ARRAY_BUFFER, count * sizeof(gl_vertex_f), vtx, GL_STREAM_DRAW);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        /* Applying the state can take the scratchpad to update a paletted texture */
+        BrScratchFree(drawn);
+
+        apply_group_state(renderer, gp->stored, default_state, hVideo->lines.vao);
+        glDrawArrays(GL_LINES, 0, count);
+
+        renderer->scene_stats.face_group_count++;
+    }
+    renderer->frame_stats.model_count++;
     GL_CHECK_ERROR();
 }
