@@ -333,9 +333,14 @@ void StoredGLRenderGroup(br_geometry_stored* self, br_renderer* renderer, const 
 
     glBindVertexArray(self->gl_vao);
 
+    /*
+     * GL finds back faces by their winding on screen, which a reflection in model_to_view (e.g. a rear-view
+     * mirror camera) reverses.
+     */
+    glFrontFace(BrMatrix4Determinant(&cache->model.mv) < 0 ? GL_CW : GL_CCW);
+
     if (stored) {
-        // jeff: disable culling to match behavior of existing hardware drivers
-        apply_stored_properties(hVideo, &stored->state, MASK_STATE_PRIMITIVE | MASK_STATE_SURFACE /*| MASK_STATE_CULL */,
+        apply_stored_properties(hVideo, &stored->state, MASK_STATE_PRIMITIVE | MASK_STATE_SURFACE | MASK_STATE_CULL,
             &model, screen->asFront.tex_white);
     } else {
         /* If there's no stored state, apply all states from global. */
@@ -349,8 +354,7 @@ void StoredGLRenderGroup(br_geometry_stored* self, br_renderer* renderer, const 
         renderer->state.current->surface = groupinfo->default_state->state.surface;
         renderer->state.current->prim = groupinfo->default_state->state.prim;
         renderer->state.current->cull = groupinfo->default_state->state.cull;
-        // Jeff: disable culling to match behavior of existing hardware drivers
-        apply_stored_properties(hVideo, renderer->state.current, MASK_STATE_PRIMITIVE | MASK_STATE_SURFACE /*| MASK_STATE_CULL */, &model, default_tex);
+        apply_stored_properties(hVideo, renderer->state.current, MASK_STATE_PRIMITIVE | MASK_STATE_SURFACE | MASK_STATE_CULL, &model, default_tex);
     }
 
     BrVector4Set(&model.clear_colour, colour_target->asBack.clearColour[0], colour_target->asBack.clearColour[1],
