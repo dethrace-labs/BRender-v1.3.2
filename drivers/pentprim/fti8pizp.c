@@ -75,7 +75,7 @@ tSize_specific_params size_specific_params[] = {
     // 64x64
     { .pre = 2, .incu = 4, .decu = 4, .incv = 1, .decv = 1, .post1 = 2, .post2 = 0x0fff },
     // 128x128
-    { .pre = 1, .incu = 2, .decu = 2, .incv = 1, .decv = 1, .post1 = 2, .post2 = 0x3fff },
+    { .pre = 1, .incu = 2, .decu = 2, .incv = 1, .decv = 1, .post1 = 1, .post2 = 0x3fff },
     // 256x256
     { .pre = 0, .incu = 1, .decu = 1, .incv = 1, .decv = 1, .post1 = 0, .post2 = 0xffffffff },
 };
@@ -2596,8 +2596,139 @@ void BR_ASM_CALL TriangleRender_ZPTI_I8_D16_128_FLAT(brp_block *block, brp_verte
 }
 
 void BR_ASM_CALL TriangleRender_ZPT_I8_D16_128(brp_block *block, brp_vertex *v0, brp_vertex *v1, brp_vertex *v2) {
-    // Not implemented
-    BrAbort();
+    tSize_specific_params *params = &size_specific_params[eTrapezium_size_128x128];
+    TriangleSetup_ZPT(v0, v1, v2);
+    // jc TriangleRasterise_ZT_I8_D16_128
+    if (x86_state.cf) {
+        TriangleRender_ZT_I8_D16_POW2(block, 7, 1, v0, v1, v2);
+        return;
+    }
+
+    // ; Calculate address of first scanline in colour and depth buffers
+    // ;
+    // mov		esi,work_main_y
+    esi.v = work_main_y;
+    // mov		eax,work.colour.base
+    eax.v = WORK_COLOUR_BASE;
+    // dec		esi
+    esi.v--;
+    // mov		ebx,work.colour.stride_b
+    ebx.v = work.colour.stride_b;
+    // mov		ecx,work.depth.base
+    ecx.v = WORK_DEPTH_BASE;
+    // mov		edx,work.depth.stride_b
+    edx.v = work.depth.stride_b;
+    // imul	ebx,esi
+    ebx.int_val *= esi.int_val;
+    // imul	edx,esi
+    edx.int_val *= esi.int_val;
+    // add		eax,ebx
+    eax.v += ebx.v;
+    // add		ecx,edx
+    ecx.v += edx.v;
+    // dec		eax
+    eax.v--;
+    // sub		ecx,2
+    ecx.v -= 2;
+    // mov		workspace.scanAddress,eax
+    workspace.scanAddress = eax.v;
+    // mov		workspace.depthAddress,ecx
+    workspace.depthAddress = ecx.v;
+
+    // ; Swap integer and fractional parts of major edge starting value and delta and z gradient
+    // ; Copy some values into perspective texture mappng workspace
+    // ; Calculate offset of starting pixel in texture map
+    // ;
+    // mov		eax,work_main_i
+    eax.v = work_main_i;
+    // mov		ebx,work_main_d_i
+    ebx.v = work_main_d_i;
+    // ror		eax,16
+    ROR16(eax);
+    // cmp		ebx,80000000h
+    CMP(ebx.v, 0x80000000);
+    // adc		ebx,-1
+    ADC(ebx.v, -1);
+    // mov		ecx,work_pz_grad_x
+    ecx.v = work_pz_grad_x;
+    // ror		ebx,16
+    ROR16(ebx);
+    // cmp		ecx,80000000h
+    CMP(ecx.v, 0x80000000);
+    // adc		ecx,-1
+    ADC(ecx.v, -1);
+    // mov		work_main_i,eax
+    work_main_i = eax.v;
+    // ror		ecx,16
+    ROR16(ecx);
+    // mov		al,byte ptr work.awsl.u_current
+    eax.l = work.awsl.u_current;
+    // mov		ah,byte ptr work.awsl.v_current
+    eax.h = work.awsl.v_current;
+    // mov		work_main_d_i,ebx
+    work_main_d_i = ebx.v;
+    // shl		al,1
+    eax.l <<= 1;
+    // mov		work.tsl.dz,ecx
+    work.tsl.dz = ecx.v;
+    // shr		eax,1
+    eax.v >>= 1;
+    // mov		ebx,work.pq.grad_x
+    ebx.v = work.pq.grad_x;
+    // and		eax,127*129
+    eax.v &= 127*129;
+    // mov		work.tsl.ddenominator,ebx
+    work.tsl.ddenominator = ebx.v;
+    // mov		work.tsl.source,eax
+    work.tsl.source = eax.v;
+    // mov		eax,work.tsl.direction
+    eax.v = work.tsl.direction;
+
+    // ; Check scan direction and use appropriate rasteriser
+    // ;
+    // test	eax,eax
+    // jnz		reversed
+    if (eax.v != 0) {
+        goto reversed;
+    }
+    // call    TrapeziumRender_ZPT_I8_D16_128_f
+    TrapeziumRender_ZPT_I8_D16(DIR_F, params, eFog_no, eBlend_no);
+    // mov		eax,work_bot_i
+    eax.v = work_bot_i;
+    // mov		ebx,work_bot_d_i
+    ebx.v = work_bot_d_i;
+    // mov		ecx,work_bot_count
+    ecx.v = work_bot_count;
+    // mov		work_top_i,eax
+    work_top_i = eax.v;
+    // mov		work_top_d_i,ebx
+    work_top_d_i = ebx.v;
+    // mov		work_top_count,ecx
+    work_top_count = ecx.v;
+    // call    TrapeziumRender_ZPT_I8_D16_128_f
+    TrapeziumRender_ZPT_I8_D16(DIR_F, params, eFog_no, eBlend_no);
+    // ret
+    return;
+
+reversed:
+
+    // call    TrapeziumRender_ZPT_I8_D16_128_b
+    TrapeziumRender_ZPT_I8_D16(DIR_B, params, eFog_no, eBlend_no);
+    // mov		eax,work_bot_i
+    eax.v = work_bot_i;
+    // mov		ebx,work_bot_d_i
+    ebx.v = work_bot_d_i;
+    // mov		ecx,work_bot_count
+    ecx.v = work_bot_count;
+    // mov		work_top_i,eax
+    work_top_i = eax.v;
+    // mov		work_top_d_i,ebx
+    work_top_d_i = ebx.v;
+    // mov		work_top_count,ecx
+    work_top_count = ecx.v;
+    // call    TrapeziumRender_ZPT_I8_D16_128_b
+    TrapeziumRender_ZPT_I8_D16(DIR_B, params, eFog_no, eBlend_no);
+
 }
 
 void BR_ASM_CALL TriangleRender_ZPTI_I8_D16_256(brp_block *block, brp_vertex *v0, brp_vertex *v1, brp_vertex *v2) {
