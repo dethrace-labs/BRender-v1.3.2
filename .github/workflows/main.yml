@@ -30,6 +30,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Set up Ninja
+        # Windows runners already include Ninja; get-ninja requires unzip.
+        if: runner.os != 'Windows'
         uses: aseprite/get-ninja@main
       - uses: ilammy/msvc-dev-cmd@v1.13.0
         if: runner.os == 'Windows'
