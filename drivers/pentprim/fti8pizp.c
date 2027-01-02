@@ -69,7 +69,7 @@ enum tTrapezium_size {
 // 	<inc al>,<dec al>,<inc ah>,<dec ah>,\
 // 	<>,<>
 
-tSize_specific_params size_specific_params[] = {
+static const tSize_specific_params size_specific_params[] = {
     // 32x32
     { .pre = 3, .incu = 8, .decu = 8, .incv = 1, .decv = 1, .post1 = 3, .post2 = 0x03ff },
     // 64x64
@@ -80,7 +80,17 @@ tSize_specific_params size_specific_params[] = {
     { .pre = 0, .incu = 1, .decu = 1, .incv = 1, .decv = 1, .post1 = 0, .post2 = 0xffffffff },
 };
 
-static inline void ScanlineRender_ZPT_I8_D16(int dirn, tSize_specific_params *sized_params, int udirn, int vdirn, tFog_enabled fogging, tBlend_enabled blend) {
+static inline void ScanlineRender_ZPT_I8_D16(int dirn, const tSize_specific_params *sized_params, int udirn, int vdirn, tFog_enabled fogging, tBlend_enabled blend) {
+    // Local copies of the work state, so the compiler can keep them in registers
+    struct perspective_scan tsl = work.tsl;
+    const tSize_specific_params sp = *sized_params;
+    void* const tex_base = work.texture.base;
+    uint8_t* const shade_tab = work.shade_table;
+    uint8_t* const blend_tab = work.blend_table;
+    // Local x86 register emulation (instead of the globals), so the compiler can keep them in registers
+    x86_reg eax, ebx, ecx, edx, ebp, edi, esi;
+    x86emu_state_t x86_state;
+
     // ; Make temporary copies of parameters that change
 	// ;
 
@@ -123,21 +133,21 @@ static inline void ScanlineRender_ZPT_I8_D16(int dirn, tSize_specific_params *si
     }
 
     // mov		work.tsl.u_numerator, edx
-    work.tsl.u_numerator = edx.v;
+    tsl.u_numerator = edx.v;
     // mov		work.tsl.du_numerator, esi
-    work.tsl.du_numerator = esi.v;
+    tsl.du_numerator = esi.v;
     // mov		work.tsl.v_numerator, ebp
-    work.tsl.v_numerator = ebp.v;
+    tsl.v_numerator = ebp.v;
     // mov		work.tsl.dv_numerator, edi
-    work.tsl.dv_numerator = edi.v;
+    tsl.dv_numerator = edi.v;
     // mov		esi,work.texture.base
-    esi.ptr_v = work.texture.base;
+    esi.ptr_v = tex_base;
     // mov		eax,work.tsl.source
-    eax.v = work.tsl.source;
+    eax.v = tsl.source;
     // mov		edi,work.tsl.start
-    edi.ptr_v = work.tsl.start;
+    edi.ptr_v = tsl.start;
     // mov		ebp,work.tsl.zstart
-    ebp.ptr_v = work.tsl.zstart;
+    ebp.ptr_v = tsl.zstart;
     // mov		ebx,work_pz_current
     ebx.v = work_pz_current;
     // mov		edx,work.pq.current
@@ -145,11 +155,11 @@ static inline void ScanlineRender_ZPT_I8_D16(int dirn, tSize_specific_params *si
     // ror		ebx,16					; Swap z words
     ROR16(ebx);
     // mov		work.tsl.denominator,edx
-    work.tsl.denominator = edx.v;
+    tsl.denominator = edx.v;
     // mov		work.tsl.z,ebx
-    work.tsl.z = ebx.v;
+    tsl.z = ebx.v;
     // mov		work.tsl.dest,edi
-    work.tsl.dest = edi.ptr_v;
+    tsl.dest = edi.ptr_v;
 
 next_pixel:
 	// ; Texel fetch and store section
@@ -173,7 +183,7 @@ next_pixel:
     // mov		dh,[ebp+1]
     // no-op - already read both depth bytes
     // mov		edi,work.tsl.dest
-    edi.ptr_8 = (uint8_t*)work.tsl.dest;
+    edi.ptr_8 = (uint8_t*)tsl.dest;
 
     // cmp		bx,dx
     // ja		nodraw
@@ -207,7 +217,7 @@ next_pixel:
         // and     ecx,0ffh
         ecx.v &= 0xff;
         // mov     edx,work.blend_table
-        edx.ptr_8 = work.blend_table;
+        edx.ptr_8 = blend_tab;
         // mov     ch,[edi]
         ecx.h = *edi.ptr_8;
         // ;AGI stall
@@ -241,9 +251,9 @@ nodraw:
 	// ;
 
     // pre
-    eax.v <<= sized_params->pre;
+    eax.v <<= sp.pre;
     // mov		ecx,work.tsl._end
-    ecx.ptr_v = work.tsl.end;
+    ecx.ptr_v = tsl.end;
     // ; Update destinations and check for end of scan
     // ;
     // inc_&dirn	edi
@@ -254,19 +264,19 @@ nodraw:
     // cmp		edi,ecx
     // jg_&dirn    ScanlineRender_ZPT&fogging&&blend&_I8_D16_&size&_&dirn&_done
     if (dirn == DIR_F && edi.v > ecx.v || dirn == DIR_B && edi.v < ecx.v) {
-        return;
+        { work.tsl = tsl; return; }
     }
 
     // ; Interpolate z
     // ;
     // mov		ecx,work.tsl.dz
-    ecx.v = work.tsl.dz;
+    ecx.v = tsl.dz;
     // mov		work.tsl.dest,edi
-    work.tsl.dest = edi.ptr_v;
+    tsl.dest = edi.ptr_v;
     // add_&dirn	ebx,ecx
     ADD_SET_CF_D(ebx.v, ecx.v, dirn);
     // mov		work.tsl.zdest,ebp
-    work.tsl.zdest = ebp.ptr_v;
+    tsl.zdest = ebp.ptr_v;
     // adc_&dirn	ebx,0		; carry into integer part of z
     ADC_D(ebx.v, 0, dirn);
 
@@ -282,15 +292,15 @@ nodraw:
 	// ;
 
     // mov		edx,work.tsl.denominator
-    edx.v = work.tsl.denominator;
+    edx.v = tsl.denominator;
     // mov		work.tsl.z,ebx
-    work.tsl.z = ebx.v;
+    tsl.z = ebx.v;
     // mov		ebp,work.tsl.ddenominator
-    ebp.v = work.tsl.ddenominator;
+    ebp.v = tsl.ddenominator;
     // mov		ebx,work.tsl.u_numerator
-    ebx.v = work.tsl.u_numerator;
+    ebx.v = tsl.u_numerator;
     // mov		edi,work.tsl.du_numerator
-    edi.v = work.tsl.du_numerator;
+    edi.v = tsl.du_numerator;
     // ; Interpolate u numerator and denominator
     // ;
     // add_&dirn	edx,ebp
@@ -298,7 +308,7 @@ nodraw:
     // add_&dirn	ebx,edi
     ADD_D(ebx.v, edi.v, dirn);
     // mov		ecx,work.tsl.v_numerator
-    ecx.v = work.tsl.v_numerator;
+    ecx.v = tsl.v_numerator;
 
     // ifidni <udirn>,<b>
     if (udirn == eScan_direction_b) {
@@ -313,7 +323,7 @@ nodraw:
         // ;
 deculoop:
         // decu
-        eax.l -= sized_params->decu;
+        eax.l -= sp.decu;
         // add		edi,ebp
         edi.v += ebp.v;
         // add		ebx,edx
@@ -323,7 +333,7 @@ deculoop:
             goto deculoop;
         }
         // mov		work.tsl.du_numerator,edi
-        work.tsl.du_numerator = edi.v;
+        tsl.du_numerator = edi.v;
         // jmp		doneu
         goto doneu;
 nodecu:
@@ -336,7 +346,7 @@ nodecu:
         // ;
 inculoop:
         // incu
-        eax.l += sized_params->incu;
+        eax.l += sp.incu;
         // sub		edi,ebp
         edi.v -= ebp.v;
         // sub		ebx,edx
@@ -347,7 +357,7 @@ inculoop:
             goto inculoop;
         }
         // mov		work.tsl.du_numerator,edi
-        work.tsl.du_numerator = edi.v;
+        tsl.du_numerator = edi.v;
         // vslot
         // no op
 
@@ -370,12 +380,12 @@ stepuloop:
         // ifidni <udirn>,<i>
         // incu
         if (udirn == eScan_direction_i) {
-            eax.l += sized_params->incu;
+            eax.l += sp.incu;
         }
         // else
 		// decu
         else {
-            eax.l -= sized_params->decu;
+            eax.l -= sp.decu;
         }
         // endif
 
@@ -402,7 +412,7 @@ stepuloop:
         }
 
 		// mov		work.tsl.du_numerator,edi
-        work.tsl.du_numerator = edi.v;
+        tsl.du_numerator = edi.v;
 		// vslot
 
     }
@@ -410,15 +420,15 @@ stepuloop:
 
 doneu:
     // mov		edi,work.tsl.dv_numerator
-    edi.v = work.tsl.dv_numerator;
+    edi.v = tsl.dv_numerator;
     // mov		work.tsl.u_numerator,ebx
-    work.tsl.u_numerator = ebx.v;
+    tsl.u_numerator = ebx.v;
     // ; Interpolate v numerator
     // ;
     // add_&dirn	ecx,edi
     ADD_D(ecx.v, edi.v, dirn);
     // mov		work.tsl.denominator,edx
-    work.tsl.denominator = edx.v;
+    tsl.denominator = edx.v;
 
 
     // ifidni <vdirn>,<b>
@@ -435,7 +445,7 @@ doneu:
         // ;
 decvloop:
         // decv
-        eax.h -= sized_params->decv;
+        eax.h -= sp.decv;
         // add		edi,ebp
         edi.v += ebp.v;
         // add		ecx,edx
@@ -445,7 +455,7 @@ decvloop:
             goto decvloop;
         }
         // mov		work.tsl.dv_numerator,edi
-        work.tsl.dv_numerator = edi.v;
+        tsl.dv_numerator = edi.v;
         // jmp		donev
         goto donev;
 nodecv:
@@ -458,7 +468,7 @@ nodecv:
         // ;
 incvloop:
         // incv
-        eax.h += sized_params->incv;
+        eax.h += sp.incv;
         // sub		edi,ebp
         edi.v -= ebp.v;
         // sub		ecx,edx
@@ -469,7 +479,7 @@ incvloop:
             goto incvloop;
         }
         // mov		work.tsl.dv_numerator,edi
-        work.tsl.dv_numerator = edi.v;
+        tsl.dv_numerator = edi.v;
         // vslot
         // no-op
     } else {
@@ -495,9 +505,9 @@ stepvloop:
         //         decv
         // endif
         if (vdirn == eScan_direction_i) {
-            eax.h += sized_params->incv;
+            eax.h += sp.incv;
         } else {
-            eax.h -= sized_params->decv;
+            eax.h -= sp.decv;
         }
 
         // sub_&vdirn	edi,ebp
@@ -524,7 +534,7 @@ stepvloop:
         }
 
 		// mov		work.tsl.dv_numerator,edi
-        work.tsl.dv_numerator = edi.v;
+        tsl.dv_numerator = edi.v;
 		// vslot
         // no-op
     }
@@ -534,22 +544,150 @@ donev:
 	// ; Fix wrapping of source offset after modification
 	// ;
     // post1
-    eax.v >>= sized_params->post1;
+    eax.v >>= sp.post1;
     // mov	work.tsl.v_numerator,ecx
-    work.tsl.v_numerator = ecx.v;
+    tsl.v_numerator = ecx.v;
 
     // post2
-    eax.v &= sized_params->post2;
+    eax.v &= sp.post2;
     // mov		ebp,work.tsl.zdest
-    ebp.ptr_v = work.tsl.zdest;
+    ebp.ptr_v = tsl.zdest;
 
     // mov		ebx,work.tsl.z
-    ebx.v = work.tsl.z;
+    ebx.v = tsl.z;
     // jmp		next_pixel
     goto next_pixel;
 }
 
-static inline void ScanlineRender_ZPTI_I8_D16(int dirn, tSize_specific_params *sized_params, int udirn, int vdirn, tFog_enabled fogging, tBlend_enabled blend) {
+
+// Plain C version of ScanlineRender_ZPT_I8_D16 (non-fogged case).
+// Produces bit-identical output to the x86-derived version above, but keeps all state in
+// local variables, and the size / direction / blend parameters are compile-time constants
+// after inlining. On ARM this is much faster than the register-emulating version.
+#if defined(_MSC_VER)
+#define PP_FORCE_INLINE __forceinline
+#elif defined(__GNUC__) || defined(__clang__)
+#define PP_FORCE_INLINE inline __attribute__((always_inline))
+#else
+#define PP_FORCE_INLINE inline
+#endif
+
+#define ZPT_AL_ADD(s, k) (((s) & ~0xffu) | (((s) + (uint32_t)(k)) & 0xffu))
+#define ZPT_AL_SUB(s, k) (((s) & ~0xffu) | (((s) - (uint32_t)(k)) & 0xffu))
+#define ZPT_AH_ADD(s) (((s) & ~0xff00u) | (((s) + 0x100u) & 0xff00u))
+#define ZPT_AH_SUB(s) (((s) & ~0xff00u) | (((s) - 0x100u) & 0xff00u))
+
+static PP_FORCE_INLINE void ScanlineFast_ZPT_I8_D16(const int dirn, const int PRE, const int INCU, const int POST1, const uint32_t POST2,
+    const int udirn, const int vdirn, const int blend) {
+    uint32_t un = work.pu.current, dun = work.pu.grad_x;
+    uint32_t vn = work.pv.current, dvn = work.pv.grad_x;
+    const uint32_t pq = work.pq.current, dpq = work.pq.grad_x;
+    if (udirn == eScan_direction_i) { un -= pq; dun -= dpq; }
+    if (vdirn == eScan_direction_i) { vn -= pq; dvn -= dpq; }
+    uint32_t den = pq;
+    const uint32_t dden = work.tsl.ddenominator;
+    const uint32_t dz = work.tsl.dz;
+    uint32_t z = ((uint32_t)work_pz_current >> 16) | ((uint32_t)work_pz_current << 16);
+    uint32_t src = work.tsl.source;
+    const uint8_t* const tex = work.texture.base;
+    const uint8_t* const btab = work.blend_table;
+    uint8_t* const start = (uint8_t*)work.tsl.start;
+    uint8_t* dst = start;
+    uint16_t* zp = (uint16_t*)work.tsl.zstart;
+    const uintptr_t end = (uintptr_t)work.tsl.end;
+
+    for (;;) {
+        const uint32_t t = tex[src];
+        const uint32_t zo = *zp;
+        if ((z & 0xffffu) <= zo && t != 0) {
+            if (blend) {
+                *dst = btab[((uint32_t)*dst << 8) | t];
+            } else {
+                *zp = (uint16_t)z;
+                *dst = (uint8_t)t;
+            }
+        }
+        if (dirn == DIR_F) {
+            if ((uintptr_t)(dst + 1) > end) break;
+            dst++; zp++;
+            { uint32_t s = z + dz; z = s + (s < dz); }
+            den += dden; un += dun; vn += dvn;
+        } else {
+            if ((uintptr_t)(dst - 1) < end) break;
+            dst--; zp--;
+            { uint32_t c = z < dz; z = z - dz - c; }
+            den -= dden; un -= dun; vn -= dvn;
+        }
+
+        uint32_t s = src << PRE;
+        if (udirn == eScan_direction_b) {
+            if ((int32_t)un >= 0) {
+                if ((int32_t)un >= (int32_t)den) {
+                    do { s = ZPT_AL_ADD(s, INCU); dun -= dden; un -= den; } while ((int32_t)un >= (int32_t)den);
+                }
+            } else {
+                do { s = ZPT_AL_SUB(s, INCU); dun += dden; un += den; } while ((int32_t)un < 0);
+            }
+        } else if (udirn == eScan_direction_i) {
+            if ((int32_t)un >= 0) {
+                do { s = ZPT_AL_ADD(s, INCU); dun -= dden; un -= den; } while ((int32_t)un >= 0);
+            }
+        } else {
+            if ((int32_t)un < 0) {
+                uint32_t c;
+                do { s = ZPT_AL_SUB(s, INCU); dun += dden; un += den; c = un < den; } while (!c);
+            }
+        }
+        if (vdirn == eScan_direction_b) {
+            if ((int32_t)vn >= 0) {
+                if ((int32_t)vn >= (int32_t)den) {
+                    do { s = ZPT_AH_ADD(s); dvn -= dden; vn -= den; } while ((int32_t)vn >= (int32_t)den);
+                }
+            } else {
+                do { s = ZPT_AH_SUB(s); dvn += dden; vn += den; } while ((int32_t)vn < 0);
+            }
+        } else if (vdirn == eScan_direction_i) {
+            if ((int32_t)vn >= 0) {
+                do { s = ZPT_AH_ADD(s); dvn -= dden; vn -= den; } while ((int32_t)vn >= 0);
+            }
+        } else {
+            if ((int32_t)vn < 0) {
+                uint32_t c;
+                do { s = ZPT_AH_SUB(s); dvn += dden; vn += den; c = vn < den; } while (!c);
+            }
+        }
+        src = (s >> POST1) & POST2;
+    }
+    work.tsl.u_numerator = un;
+    work.tsl.du_numerator = dun;
+    work.tsl.v_numerator = vn;
+    work.tsl.dv_numerator = dvn;
+    work.tsl.denominator = den;
+    work.tsl.z = z;
+    if (dst != start) work.tsl.zdest = (char*)zp;
+    work.tsl.dest = (char*)dst;
+}
+
+
+static PP_FORCE_INLINE void ScanlineDispatch_ZPT_I8_D16(int dirn, const tSize_specific_params* sp, int udirn, int vdirn, tFog_enabled fogging, tBlend_enabled blend) {
+    if (fogging == eFog_yes) {
+        ScanlineRender_ZPT_I8_D16(dirn, sp, udirn, vdirn, fogging, blend);
+        return;
+    }
+    ScanlineFast_ZPT_I8_D16(dirn, sp->pre, sp->incu, sp->post1, sp->post2, udirn, vdirn, blend);
+}
+
+static inline void ScanlineRender_ZPTI_I8_D16(int dirn, const tSize_specific_params *sized_params, int udirn, int vdirn, tFog_enabled fogging, tBlend_enabled blend) {
+    // Local copies of the work state, so the compiler can keep them in registers
+    struct perspective_scan tsl = work.tsl;
+    const tSize_specific_params sp = *sized_params;
+    void* const tex_base = work.texture.base;
+    uint8_t* const shade_tab = work.shade_table;
+    uint8_t* const blend_tab = work.blend_table;
+    // Local x86 register emulation (instead of the globals), so the compiler can keep them in registers
+    x86_reg eax, ebx, ecx, edx, ebp, edi, esi;
+    x86emu_state_t x86_state;
+
     // mov		edx,work.pu.current
     edx.v = work.pu.current;
     // mov		esi,work.pu.grad_x
@@ -589,21 +727,21 @@ static inline void ScanlineRender_ZPTI_I8_D16(int dirn, tSize_specific_params *s
     }
 
     // mov		work.tsl.u_numerator, edx
-    work.tsl.u_numerator = edx.v;
+    tsl.u_numerator = edx.v;
     // mov		work.tsl.du_numerator, esi
-    work.tsl.du_numerator = esi.v;
+    tsl.du_numerator = esi.v;
     // mov		work.tsl.v_numerator, ebp
-    work.tsl.v_numerator = ebp.v;
+    tsl.v_numerator = ebp.v;
     // mov		work.tsl.dv_numerator, edi
-    work.tsl.dv_numerator = edi.v;
+    tsl.dv_numerator = edi.v;
     // mov		esi,work.texture.base
-    esi.ptr_v = work.texture.base;
+    esi.ptr_v = tex_base;
     // mov		eax,work.tsl.source
-    eax.v = work.tsl.source;
+    eax.v = tsl.source;
     // mov		edi,work.tsl.start
-    edi.ptr_v = work.tsl.start;
+    edi.ptr_v = tsl.start;
     // mov		ebp,work.tsl.zstart
-    ebp.ptr_v = work.tsl.zstart;
+    ebp.ptr_v = tsl.zstart;
     // mov		ebx,work_pz_current
     ebx.v = work_pz_current;
 
@@ -612,13 +750,13 @@ static inline void ScanlineRender_ZPTI_I8_D16(int dirn, tSize_specific_params *s
     // ror		ebx,16					; Swap z words
     ROR16(ebx);
     // mov		work.tsl.i,edx
-    work.tsl.i = edx.v;
+    tsl.i = edx.v;
     // mov		work.tsl.z,ebx
-    work.tsl.z = ebx.v;
+    tsl.z = ebx.v;
     // mov		edx,work.pq.current
     edx.v = work.pq.current;
     // mov		work.tsl.denominator,edx
-    work.tsl.denominator = edx.v;
+    tsl.denominator = edx.v;
 
 next_pixel:
 	// ; Texel fetch and store section
@@ -639,7 +777,7 @@ next_pixel:
     // xor		ecx,ecx
     ecx.v = 0;
     // mov		ebx,work.tsl.z
-    ebx.v = work.tsl.z;
+    ebx.v = tsl.z;
     // mov		cl,[eax+esi]
     ecx.l = esi.ptr_8[eax.v];
 
@@ -652,9 +790,9 @@ next_pixel:
     // ; Get intensity
 	// ;
     // mov		edx,work.shade_table
-    edx.ptr_8 = work.shade_table;
+    edx.ptr_8 = shade_tab;
     // mov		ch,byte ptr (work.tsl.i+2)
-    ecx.h = BYTE2(work.tsl.i);
+    ecx.h = BYTE2(tsl.i);
 
 	// ; Test for transparency
 	// ;
@@ -707,9 +845,9 @@ nodraw:
 	// ;
 
     // pre
-    eax.v <<= sized_params->pre;
+    eax.v <<= sp.pre;
     // mov		ecx,work.tsl._end
-    ecx.ptr_8 = (uint8_t*)work.tsl.end;
+    ecx.ptr_8 = (uint8_t*)tsl.end;
     // ; Update destinations and check for end of scan
     // ;
     // inc_&dirn	edi
@@ -719,32 +857,32 @@ nodraw:
     // cmp		edi,ecx
     // jg_&dirn    ScanlineRender_ZPT&fogging&&blend&_I8_D16_&size&_&dirn&_done
     if (dirn == DIR_F && edi.v > ecx.v || dirn == DIR_B && edi.v < ecx.v) {
-        return;
+        { work.tsl = tsl; return; }
     }
 
 
     // ; Interpolate z and i
     // ;
     // mov		ecx,work.tsl.dz
-    ecx.v = work.tsl.dz;
+    ecx.v = tsl.dz;
     // mov		edx,work.tsl._di
-    edx.v = work.tsl.di;
+    edx.v = tsl.di;
     // add_&dirn	ebx,ecx
     ADD_SET_CF_D(ebx.v, ecx.v, dirn);
     // mov		ecx,work.tsl.i
-    ecx.v = work.tsl.i;
+    ecx.v = tsl.i;
     // adc_&dirn	ebx,0		; carry into integer part of z
     ADC_D(ebx.v, 0, dirn);
     // add_&dirn	ecx,edx
     ADD_D(ecx.v, edx.v, dirn);
     // mov		work.tsl.dest,edi
-    work.tsl.dest = edi.ptr_v;
+    tsl.dest = edi.ptr_v;
     // mov		work.tsl.zdest,ebp
-    work.tsl.zdest = ebp.ptr_v;
+    tsl.zdest = ebp.ptr_v;
     // mov		work.tsl.z,ebx
-    work.tsl.z = ebx.v;
+    tsl.z = ebx.v;
     // mov		work.tsl.i,ecx
-    work.tsl.i = ecx.v;
+    tsl.i = ecx.v;
 
     // ; Perspective interpolation section
 	// ;
@@ -758,13 +896,13 @@ nodraw:
 	// ;
 
     // mov		edx,work.tsl.denominator
-    edx.v = work.tsl.denominator;
+    edx.v = tsl.denominator;
     // mov		ebp,work.tsl.ddenominator
-    ebp.v = work.tsl.ddenominator;
+    ebp.v = tsl.ddenominator;
     // mov		ebx,work.tsl.u_numerator
-    ebx.v = work.tsl.u_numerator;
+    ebx.v = tsl.u_numerator;
     // mov		edi,work.tsl.du_numerator
-    edi.v = work.tsl.du_numerator;
+    edi.v = tsl.du_numerator;
     // ; Interpolate u numerator and denominator
     // ;
     // add_&dirn	edx,ebp
@@ -772,7 +910,7 @@ nodraw:
     // add_&dirn	ebx,edi
     ADD_D(ebx.v, edi.v, dirn);
     // mov		ecx,work.tsl.v_numerator
-    ecx.v = work.tsl.v_numerator;
+    ecx.v = tsl.v_numerator;
 
     // ifidni <udirn>,<b>
     if (udirn == eScan_direction_b) {
@@ -787,7 +925,7 @@ nodraw:
         // ;
 deculoop:
         // decu
-        eax.l -= sized_params->decu;
+        eax.l -= sp.decu;
         // add		edi,ebp
         edi.v += ebp.v;
         // add		ebx,edx
@@ -797,7 +935,7 @@ deculoop:
             goto deculoop;
         }
         // mov		work.tsl.du_numerator,edi
-        work.tsl.du_numerator = edi.v;
+        tsl.du_numerator = edi.v;
         // jmp		doneu
         goto doneu;
 nodecu:
@@ -810,7 +948,7 @@ nodecu:
         // ;
 inculoop:
         // incu
-        eax.l += sized_params->incu;
+        eax.l += sp.incu;
         // sub		edi,ebp
         edi.v -= ebp.v;
         // sub		ebx,edx
@@ -821,7 +959,7 @@ inculoop:
             goto inculoop;
         }
         // mov		work.tsl.du_numerator,edi
-        work.tsl.du_numerator = edi.v;
+        tsl.du_numerator = edi.v;
         // vslot
         // no op
 
@@ -844,12 +982,12 @@ stepuloop:
         // ifidni <udirn>,<i>
         // incu
         if (udirn == eScan_direction_i) {
-            eax.l += sized_params->incu;
+            eax.l += sp.incu;
         }
         // else
 		// decu
         else {
-            eax.l -= sized_params->decu;
+            eax.l -= sp.decu;
         }
         // endif
 
@@ -876,7 +1014,7 @@ stepuloop:
         }
 
 		// mov		work.tsl.du_numerator,edi
-        work.tsl.du_numerator = edi.v;
+        tsl.du_numerator = edi.v;
 		// vslot
 
     }
@@ -884,15 +1022,15 @@ stepuloop:
 
 doneu:
     // mov		edi,work.tsl.dv_numerator
-    edi.v = work.tsl.dv_numerator;
+    edi.v = tsl.dv_numerator;
     // mov		work.tsl.u_numerator,ebx
-    work.tsl.u_numerator = ebx.v;
+    tsl.u_numerator = ebx.v;
     // ; Interpolate v numerator
     // ;
     // add_&dirn	ecx,edi
     ADD_D(ecx.v, edi.v, dirn);
     // mov		work.tsl.denominator,edx
-    work.tsl.denominator = edx.v;
+    tsl.denominator = edx.v;
 
 
     // ifidni <vdirn>,<b>
@@ -909,7 +1047,7 @@ doneu:
         // ;
 decvloop:
         // decv
-        eax.h -= sized_params->decv;
+        eax.h -= sp.decv;
         // add		edi,ebp
         edi.v += ebp.v;
         // add		ecx,edx
@@ -919,7 +1057,7 @@ decvloop:
             goto decvloop;
         }
         // mov		work.tsl.dv_numerator,edi
-        work.tsl.dv_numerator = edi.v;
+        tsl.dv_numerator = edi.v;
         // jmp		donev
         goto donev;
 nodecv:
@@ -932,7 +1070,7 @@ nodecv:
         // ;
 incvloop:
         // incv
-        eax.h += sized_params->incv;
+        eax.h += sp.incv;
         // sub		edi,ebp
         edi.v -= ebp.v;
         // sub		ecx,edx
@@ -943,7 +1081,7 @@ incvloop:
             goto incvloop;
         }
         // mov		work.tsl.dv_numerator,edi
-        work.tsl.dv_numerator = edi.v;
+        tsl.dv_numerator = edi.v;
         // vslot
         // no-op
     } else {
@@ -969,9 +1107,9 @@ stepvloop:
         //         decv
         // endif
         if (vdirn == eScan_direction_i) {
-            eax.h += sized_params->incv;
+            eax.h += sp.incv;
         } else {
-            eax.h -= sized_params->decv;
+            eax.h -= sp.decv;
         }
 
         // sub_&vdirn	edi,ebp
@@ -998,7 +1136,7 @@ stepvloop:
         }
 
 		// mov		work.tsl.dv_numerator,edi
-        work.tsl.dv_numerator = edi.v;
+        tsl.dv_numerator = edi.v;
 		// vslot
         // no-op
     }
@@ -1008,17 +1146,17 @@ donev:
 	// ; Fix wrapping of source offset after modification
 	// ;
     // post1
-    eax.v >>= sized_params->post1;
+    eax.v >>= sp.post1;
     // mov	work.tsl.v_numerator,ecx
-    work.tsl.v_numerator = ecx.v;
+    tsl.v_numerator = ecx.v;
 
     // post2
-    eax.v &= sized_params->post2;
+    eax.v &= sp.post2;
     // mov		ebp,work.tsl.zdest
-    ebp.ptr_v = work.tsl.zdest;
+    ebp.ptr_v = tsl.zdest;
 
     // mov		edi,work.tsl.dest
-    edi.ptr_v = work.tsl.dest;
+    edi.ptr_v = tsl.dest;
     // jmp		next_pixel
     goto next_pixel;
 }
@@ -1046,7 +1184,11 @@ donev:
 // 	<>,<>
 
 
-static inline void TrapeziumRender_ZPT_I8_D16(int dirn, tSize_specific_params *sized_params, tFog_enabled fogging, tBlend_enabled blend) {
+static PP_FORCE_INLINE void TrapeziumRender_ZPT_I8_D16(int dirn, const tSize_specific_params *sized_params, tFog_enabled fogging, tBlend_enabled blend) {
+    // Local x86 register emulation (instead of the globals), so the compiler can keep them in registers
+    x86_reg eax, ebx, ecx, edx, ebp, edi, esi;
+    x86emu_state_t x86_state;
+
 
     // mov		ebx,work_top_count	; check for empty trapezium
     ebx.v = work_top_count;
@@ -1235,21 +1377,21 @@ vddone:
     // test	edi,edi
     // jle_&dirn	ScanlineRender_ZPT&fogging&&blend&_I8_D16_&size&_&dirn&_ui_vd
     if (dirn == DIR_F && edi.int_val <= 0 || dirn == DIR_B && edi.int_val >= 0) {
-        ScanlineRender_ZPT_I8_D16(dirn, sized_params, eScan_direction_i, eScan_direction_d, fogging, blend);
+        ScanlineDispatch_ZPT_I8_D16(dirn, sized_params, eScan_direction_i, eScan_direction_d, fogging, blend);
         goto ScanlineRender_ZPT_done;
     }
     // jmp		ScanlineRender_ZPT&fogging&&blend&_I8_D16_&size&_&dirn&_ui_vi
-    ScanlineRender_ZPT_I8_D16(dirn, sized_params, eScan_direction_i, eScan_direction_i, fogging, blend);
+    ScanlineDispatch_ZPT_I8_D16(dirn, sized_params, eScan_direction_i, eScan_direction_i, fogging, blend);
     goto ScanlineRender_ZPT_done;
 qi_ud:
     // test	edi,edi
     // jle_&dirn	ScanlineRender_ZPT&fogging&&blend&_I8_D16_&size&_&dirn&_ud_vd
     if (dirn == DIR_F && edi.int_val <= 0 || dirn == DIR_B && edi.int_val >= 0) {
-        ScanlineRender_ZPT_I8_D16(dirn, sized_params, eScan_direction_d, eScan_direction_d, fogging, blend);
+        ScanlineDispatch_ZPT_I8_D16(dirn, sized_params, eScan_direction_d, eScan_direction_d, fogging, blend);
         goto ScanlineRender_ZPT_done;
     }
     // jmp		ScanlineRender_ZPT&fogging&&blend&_I8_D16_&size&_&dirn&_ud_vi
-    ScanlineRender_ZPT_I8_D16(dirn, sized_params, eScan_direction_d, eScan_direction_i, fogging, blend);
+    ScanlineDispatch_ZPT_I8_D16(dirn, sized_params, eScan_direction_d, eScan_direction_i, fogging, blend);
     goto ScanlineRender_ZPT_done;
 qd:
     // test	esi,esi
@@ -1259,39 +1401,39 @@ qd_ui:
     // test	edi,edi
     // jg_&dirn	ScanlineRender_ZPT&fogging&&blend&_I8_D16_&size&_&dirn&_ui_vi
     if (dirn == DIR_F && edi.int_val > 0 || dirn == DIR_B && edi.int_val < 0) {
-        ScanlineRender_ZPT_I8_D16(dirn, sized_params, eScan_direction_i, eScan_direction_i, fogging, blend);
+        ScanlineDispatch_ZPT_I8_D16(dirn, sized_params, eScan_direction_i, eScan_direction_i, fogging, blend);
         goto ScanlineRender_ZPT_done;
     }
     // cmp		edi,ebp
     // jle_&dirn	ScanlineRender_ZPT&fogging&&blend&_I8_D16_&size&_&dirn&_ui_vd
     if (dirn == DIR_F && edi.int_val <= ebp.int_val || dirn == DIR_B && edi.int_val >= ebp.int_val) {
-        ScanlineRender_ZPT_I8_D16(dirn, sized_params, eScan_direction_i, eScan_direction_d, fogging, blend);
+        ScanlineDispatch_ZPT_I8_D16(dirn, sized_params, eScan_direction_i, eScan_direction_d, fogging, blend);
         goto ScanlineRender_ZPT_done;
     }
     // jmp		ScanlineRender_ZPT&fogging&&blend&_I8_D16_&size&_&dirn&_ub_vb
-    ScanlineRender_ZPT_I8_D16(dirn, sized_params, eScan_direction_b, eScan_direction_b, fogging, blend);
+    ScanlineDispatch_ZPT_I8_D16(dirn, sized_params, eScan_direction_b, eScan_direction_b, fogging, blend);
     goto ScanlineRender_ZPT_done;
 qd_ud:
     // cmp		esi,ebp
     // jg_&dirn	ScanlineRender_ZPT&fogging&&blend&_I8_D16_&size&_&dirn&_ub_vb
     if (dirn == DIR_F && esi.int_val > ebp.int_val || dirn == DIR_B && esi.int_val < ebp.int_val) {
-        ScanlineRender_ZPT_I8_D16(dirn, sized_params, eScan_direction_b, eScan_direction_b, fogging, blend);
+        ScanlineDispatch_ZPT_I8_D16(dirn, sized_params, eScan_direction_b, eScan_direction_b, fogging, blend);
         goto ScanlineRender_ZPT_done;
     }
     // test	edi,edi
     // jg_&dirn	ScanlineRender_ZPT&fogging&&blend&_I8_D16_&size&_&dirn&_ud_vi
     if (dirn == DIR_F && edi.int_val > 0 || dirn == DIR_B && edi.int_val < 0) {
-        ScanlineRender_ZPT_I8_D16(dirn, sized_params, eScan_direction_d, eScan_direction_i, fogging, blend);
+        ScanlineDispatch_ZPT_I8_D16(dirn, sized_params, eScan_direction_d, eScan_direction_i, fogging, blend);
         goto ScanlineRender_ZPT_done;
     }
     // cmp		edi,ebp
     // jle_&dirn	ScanlineRender_ZPT&fogging&&blend&_I8_D16_&size&_&dirn&_ud_vd
     if (dirn == DIR_F && edi.int_val <= ebp.int_val || dirn == DIR_B && edi.int_val >= ebp.int_val) {
-        ScanlineRender_ZPT_I8_D16(dirn, sized_params, eScan_direction_d, eScan_direction_d, fogging, blend);
+        ScanlineDispatch_ZPT_I8_D16(dirn, sized_params, eScan_direction_d, eScan_direction_d, fogging, blend);
         goto ScanlineRender_ZPT_done;
     }
     // jmp		ScanlineRender_ZPT&fogging&&blend&_I8_D16_&size&_&dirn&_ub_vb
-    ScanlineRender_ZPT_I8_D16(dirn, sized_params, eScan_direction_b, eScan_direction_b, fogging, blend);
+    ScanlineDispatch_ZPT_I8_D16(dirn, sized_params, eScan_direction_b, eScan_direction_b, fogging, blend);
 
     // ; Scanline loops return here when finished
 	// ;
@@ -1441,7 +1583,11 @@ carry:
     }
 }
 
-static inline void TrapeziumRender_ZPTI_I8_D16(int dirn, tSize_specific_params *sized_params, tFog_enabled fog, tBlend_enabled blend) {
+static inline void TrapeziumRender_ZPTI_I8_D16(int dirn, const tSize_specific_params *sized_params, tFog_enabled fog, tBlend_enabled blend) {
+    // Local x86 register emulation (instead of the globals), so the compiler can keep them in registers
+    x86_reg eax, ebx, ecx, edx, ebp, edi, esi;
+    x86emu_state_t x86_state;
+
 
     // mov		ebx,work_top_count	; check for empty trapezium
     ebx.v = work_top_count;
@@ -1851,7 +1997,7 @@ carry:
 }
 
 void BR_ASM_CALL TriangleRender_ZPTI_I8_D16_32(brp_block *block, brp_vertex *v0, brp_vertex *v1, brp_vertex *v2) {
-    tSize_specific_params *params = &size_specific_params[eTrapezium_size_32x32];
+    const tSize_specific_params *params = &size_specific_params[eTrapezium_size_32x32];
 
     TriangleSetup_ZPTI(v0, v1, v2);
     // jc TriangleRasterise_ZTI_I8_D16_32
@@ -2009,7 +2155,7 @@ void BR_ASM_CALL TriangleRender_ZPTI_I8_D16_32_FLAT(brp_block *block, brp_vertex
     BrAbort();
 }
 void BR_ASM_CALL TriangleRender_ZPT_I8_D16_32(brp_block *block, brp_vertex *v0, brp_vertex *v1, brp_vertex *v2) {
-    tSize_specific_params *params = &size_specific_params[eTrapezium_size_32x32];
+    const tSize_specific_params *params = &size_specific_params[eTrapezium_size_32x32];
     TriangleSetup_ZPT(v0, v1, v2);
     // jc TriangleRasterise_ZT_I8_D16_32
     if (x86_state.cf) {
@@ -2144,7 +2290,7 @@ reversed:
 }
 
 void BR_ASM_CALL TriangleRender_ZPTI_I8_D16_64(brp_block *block, brp_vertex *v0, brp_vertex *v1, brp_vertex *v2) {
-    tSize_specific_params *params = &size_specific_params[eTrapezium_size_64x64];
+    const tSize_specific_params *params = &size_specific_params[eTrapezium_size_64x64];
     TriangleSetup_ZPTI(v0, v1, v2);
     // jc TriangleRasterise_ZTI_I8_D16_64
     if (x86_state.cf) {
@@ -2302,7 +2448,7 @@ void BR_ASM_CALL TriangleRender_ZPTI_I8_D16_64_FLAT(brp_block *block, brp_vertex
 }
 
 void BR_ASM_CALL TriangleRender_ZPT_I8_D16_64(brp_block *block, brp_vertex *v0, brp_vertex *v1, brp_vertex *v2) {
-    tSize_specific_params *params = &size_specific_params[eTrapezium_size_64x64];
+    const tSize_specific_params *params = &size_specific_params[eTrapezium_size_64x64];
     TriangleSetup_ZPT(v0, v1, v2);
     // jc TriangleRasterise_ZT_I8_D16_64
     if (x86_state.cf) {
@@ -2438,7 +2584,7 @@ reversed:
 }
 
 void BR_ASM_CALL TriangleRender_ZPTI_I8_D16_128(brp_block *block, brp_vertex *v0, brp_vertex *v1, brp_vertex *v2) {
-    tSize_specific_params *params = &size_specific_params[eTrapezium_size_128x128];
+    const tSize_specific_params *params = &size_specific_params[eTrapezium_size_128x128];
     TriangleSetup_ZPTI(v0, v1, v2);
     // jc TriangleRasterise_ZTI_I8_D16_64
     if (x86_state.cf) {
@@ -2601,7 +2747,7 @@ void BR_ASM_CALL TriangleRender_ZPT_I8_D16_128(brp_block *block, brp_vertex *v0,
 }
 
 void BR_ASM_CALL TriangleRender_ZPTI_I8_D16_256(brp_block *block, brp_vertex *v0, brp_vertex *v1, brp_vertex *v2) {
-    tSize_specific_params *params = &size_specific_params[eTrapezium_size_256x256];
+    const tSize_specific_params *params = &size_specific_params[eTrapezium_size_256x256];
     TriangleSetup_ZPTI(v0, v1, v2);
     // jc TriangleRasterise_ZTI_I8_D16_256
     if (x86_state.cf) {
@@ -2745,7 +2891,7 @@ void BR_ASM_CALL TriangleRender_ZPTI_I8_D16_256_FLAT(brp_block *block, brp_verte
 }
 
 void BR_ASM_CALL TriangleRender_ZPT_I8_D16_256(brp_block *block, brp_vertex *v0, brp_vertex *v1, brp_vertex *v2) {
-    tSize_specific_params *params = &size_specific_params[eTrapezium_size_256x256];
+    const tSize_specific_params *params = &size_specific_params[eTrapezium_size_256x256];
     TriangleSetup_ZPT(v0, v1, v2);
     // jc TriangleRasterise_ZT_I8_D16_256
     if (x86_state.cf) {
@@ -2968,7 +3114,7 @@ void BR_ASM_CALL TriangleRender_ZPTIB_I8_D16_64_FLAT(brp_block *block, brp_verte
     BrAbort();
 }
 void BR_ASM_CALL TriangleRender_ZPTB_I8_D16_64(brp_block *block, brp_vertex *v0, brp_vertex *v1, brp_vertex *v2) {
-    tSize_specific_params *params = &size_specific_params[eTrapezium_size_64x64];
+    const tSize_specific_params *params = &size_specific_params[eTrapezium_size_64x64];
 #if ENABLE_PERSPECTIVE_CHEAT_FOR_BLEND==1
     TriangleSetup_ZPT(v0, v1, v2);
     // jc TriangleRasterise_ZTB_I8_D16_64
@@ -3128,7 +3274,7 @@ void BR_ASM_CALL TriangleRender_ZPTIB_I8_D16_256_FLAT(brp_block *block, brp_vert
     BrAbort();
 }
 void BR_ASM_CALL TriangleRender_ZPTB_I8_D16_256(brp_block *block, brp_vertex *v0, brp_vertex *v1, brp_vertex *v2) {
-    tSize_specific_params *params = &size_specific_params[eTrapezium_size_256x256];
+    const tSize_specific_params *params = &size_specific_params[eTrapezium_size_256x256];
 #if ENABLE_PERSPECTIVE_CHEAT_FOR_BLEND==1
     TriangleSetup_ZPT(v0, v1, v2);
     // jc TriangleRasterise_ZTB_I8_D16_256

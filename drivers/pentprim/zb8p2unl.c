@@ -20,6 +20,10 @@
 // ;**************************
 
 void DRAW_ZT_I8_D16_POW2(uint32_t *minorX, uint32_t *d_minorX, char direction, int32_t *halfCount, int pow2) {
+    // Local x86 register emulation (instead of the globals), so the compiler can keep them in registers
+    x86_reg eax, ebx, ecx, edx, ebp, edi, esi;
+    x86emu_state_t x86_state;
+
 // 	local drawPixel,drawLine,done,lineDrawn,noPlot,mask
 	uint32_t mask=0;
 // ; height test
@@ -76,81 +80,48 @@ drawLine:
 // 	jg_d lineDrawn,direction
 	JG_D(ecx.int_val, lineDrawn, direction);
 
-drawPixel:
-// 	shr esi,16-pow2
-	esi.v >>= (16 - pow2);
-// 	mov bl,[ebp+2*ecx]
-	ebx.v = DEPTH_READ16(work.depth.base, ebp.v, ecx.v);
-
-// 	shr eax,16
-	eax.v >>= 16;
-// 	and esi,mask shl pow2
-	esi.v &= (mask << pow2);
-
-// 	and eax,mask
-	eax.v &= mask;
-// 	mov bh,[ebp+2*ecx+1]
-
-// 	or eax,esi
-	eax.v |= esi.v;
-// 	mov esi,work.texture.base
-	esi.v = WORK_TEXTURE_BASE;
-
-// 	cmp dx,bx ;two cycles
-// 	ja noPlot
-	if(edx.short_low > ebx.short_low) {
-		goto noPlot;
-	}
-
-
-// 	mov al,[esi+eax]
-	eax.v = ((uint8_t *)work.texture.base)[esi.v + eax.v];
-
-// 	test al,al
-// 	jz noPlot
-	if(eax.v == 0) {
-        goto noPlot;
+    {
+        // Pixel loop with local variables (bit-identical to the original x86-derived loop)
+        uint8_t* const cbase = (uint8_t*)work.colour.base + edi.v;
+        uint8_t* const dbase = (uint8_t*)work.depth.base + ebp.v;
+        const uint8_t* const tex = work.texture.base;
+        const uint32_t dzx = workspace.d_z_x, dvx = workspace.d_v_x, dux = workspace.d_u_x;
+        const uint32_t vmask = mask << pow2;
+        const int vsh = 16 - pow2;
+        uint32_t cu = eax.v, cv = esi.v, z = edx.v;
+        int32_t k = ecx.int_val;
+        for (;;) {
+            const uint32_t idx = ((cu >> 16) & mask) | ((cv >> vsh) & vmask);
+            uint16_t* const zp = (uint16_t*)(dbase + 2 * k);
+            if ((z & 0xffffu) <= *zp) {
+                const uint32_t t = tex[idx];
+                if (t != 0) {
+                    *zp = (uint16_t)z;
+                    cbase[k] = (uint8_t)t;
+                }
+            }
+            if (direction == DRAW_LR) {
+                uint32_t s = z + dzx;
+                z = s + (s < dzx);
+                cv += dvx;
+                cu += dux;
+                if (++k > 0) break;
+            } else {
+                uint32_t c = z < dzx;
+                z = z - dzx - c;
+                cv -= dvx;
+                cu -= dux;
+                if (--k < 0) break;
+            }
+        }
+        workspace.c_v = cv;
+        workspace.c_u = cu;
+        eax.v = cu;
+        esi.v = cv;
+        edx.v = z;
+        ecx.v = k;
     }
 
-// 	mov [ebp+2*ecx],dl
-// 	mov [ebp+2*ecx+1],dh
-	DEPTH_WRITE16(work.depth.base, ebp.v, ecx.v, edx.short_low);
-// 	mov [edi+ecx],al
-	((uint8_t *)work.colour.base)[edi.v + ecx.v] = eax.l;
-
-noPlot:
-// 	mov ebx,workspace.d_z_x
-	ebx.v = workspace.d_z_x;
-
-// 	add_d edx,ebx,direction
-	ADD_SET_CF_D(edx.v, ebx.v, direction);
-// 	mov esi,workspace.c_v
-	esi.v = workspace.c_v;
-
-// 	adc_d edx,0,direction
-	ADC_D(edx.v, 0, direction);
-// 	mov ebx,workspace.d_v_x
-	ebx.v = workspace.d_v_x;
-
-// 	add_d esi,ebx,direction
-	ADD_D(esi.v, ebx.v, direction);
-// 	mov eax,workspace.c_u
-	eax.v = workspace.c_u;
-
-// 	mov workspace.c_v,esi
-	workspace.c_v = esi.v;
-// 	mov ebx,workspace.d_u_x
-	ebx.v = workspace.d_u_x;
-
-// 	add_d eax,ebx,direction
-	ADD_D(eax.v, ebx.v, direction);
-// 	inc_d ecx,direction
-	INC_D(ecx.v, direction);
-
-// 	mov workspace.c_u,eax
-	workspace.c_u = eax.v;
-// 	jle_d drawPixel,direction
-	JLE_D(ecx.int_val, drawPixel, direction);
 
 lineDrawn:
 // ;perform per line updates
