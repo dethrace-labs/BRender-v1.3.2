@@ -72,6 +72,11 @@ typedef struct br_device_pixelmap {
     br_uint_16 parent_height;
     br_boolean sub_pixelmap;
 
+    /*
+     * Top-level pixelmap. Points to itself if not a sub-pixelmap.
+     */
+    struct br_device_pixelmap* root;
+
     /* OpenGL crap */
     union {
         struct {

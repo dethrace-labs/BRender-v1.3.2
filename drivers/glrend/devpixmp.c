@@ -259,6 +259,7 @@ br_error BR_CMETHOD_DECL(br_device_pixelmap_gl, match)(br_device_pixelmap* self,
     pm->pm_base_x = 0;
     pm->pm_base_y = 0;
     pm->sub_pixelmap = 0;
+    pm->root = pm;
     if (mt.use_type == BRT_OFFSCREEN) {
         // pm->asBack.depthbuffer = NULL;
         // glGenFramebuffers(1, &pm->asBack.glFbo);
@@ -302,22 +303,18 @@ br_error BR_CMETHOD_DECL(br_device_pixelmap_gl, rectangleCopy)(br_device_pixelma
 br_error BR_CMETHOD_DECL(br_device_pixelmap_gl, rectangleFill)(br_device_pixelmap* self, br_rectangle* rect, br_uint_32 colour) {
     GLuint fbo;
     GLbitfield mask;
-    br_uint_8* px8;
-    br_uint_16* px16;
     float a = (float)((colour & 0xFF000000) >> 24) / 255.0f;
     float r = (float)((colour & 0x00FF0000) >> 16) / 255.0f;
     float g = (float)((colour & 0x0000FF00) >> 8) / 255.0f;
     float b = (float)((colour & 0x000000FF) >> 0) / 255.0f;
 
     // TODO: handle the colour format correctly
-    br_rectangle rr;
-    // if(PixelmapRectangleClip(&rr, rect, (br_pixelmap *)self) == BR_CLIP_REJECT)
-    // 	return BRE_OK;
 
-    // rr.x = self->pm_base_x + rr.x;
-    // rr.y = self->pm_base_y + rr.y;
-    // rr.w = self->pm_base_x + rr.x + rr.w;
-    // rr.y self->pm_base_y + rr.y + rr.h
+    if (self->use_type == BRT_OFFSCREEN && self->pm_pixels != NULL) {
+        // Locked: the pixels are in main memory, top-down.
+        self->root->asBack.possiblyDirty = 1;
+        return BR_CMETHOD(br_device_pixelmap_mem, rectangleFill)(self, rect, colour);
+    }
 
     VIDEOI_BrRectToGL((br_pixelmap*)self, rect);
 
@@ -328,36 +325,10 @@ br_error BR_CMETHOD_DECL(br_device_pixelmap_gl, rectangleFill)(br_device_pixelma
     }
 
     if (self->use_type == BRT_OFFSCREEN) {
-        if (self->pm_pixels != NULL) {
-            switch (self->pm_type) {
-            case BR_PMT_INDEX_8:
-                px8 = self->pm_pixels;
-                for (int y = rect->y; y < rect->y + rect->h; y++) {
-                    for (int x = rect->x; x < rect->x + rect->w; x++) {
-                        px8[y * self->pm_width + x] = BR_ALPHA(colour);
-                    }
-                }
-                break;
-
-            case BR_PMT_RGB_565:
-                px16 = self->pm_pixels;
-                for (int y = rect->y; y < rect->y + rect->h; y++) {
-                    for (int x = rect->x; x < rect->x + rect->w; x++) {
-                        px16[y * self->pm_width + x] = colour & 0xffff;
-                    }
-                }
-                break;
-
-            default:
-                return BRE_UNSUPPORTED;
-            }
-        } else {
-            //glBindFramebuffer(GL_FRAMEBUFFER, self->asBack.glFbo);
-            //glClearColor(colour & 0xff, colour & 0xff, colour & 0xff, 0xff);
-            glClear(GL_COLOR_BUFFER_BIT);
-            //glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        }
-
+        //glBindFramebuffer(GL_FRAMEBUFFER, self->asBack.glFbo);
+        //glClearColor(colour & 0xff, colour & 0xff, colour & 0xff, 0xff);
+        glClear(GL_COLOR_BUFFER_BIT);
+        //glBindFramebuffer(GL_FRAMEBUFFER, 0);
     } else {
         return BRE_UNSUPPORTED;
     }
@@ -498,6 +469,12 @@ br_error BR_CMETHOD_DECL(br_device_pixelmap_gl, flush)(br_device_pixelmap* self)
     GLint gl_internal_format;
     GLenum gl_format, gl_type;
     GLsizeiptr gl_elem_bytes;
+
+    // A sub-pixelmap's asBack is a copy of its parent's, taken at allocation;
+    // the locked pixels and dirty flag that count are the root's.
+    if (self->root != self) {
+        return BR_CMETHOD(br_device_pixelmap_gl, flush)(self->root);
+    }
 
     if (!self->asBack.possiblyDirty) {
         return BRE_OK;

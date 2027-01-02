@@ -184,6 +184,7 @@ br_device_pixelmap* DevicePixelmapGLAllocateFront(br_device* dev, br_output_faci
     self->use_type = BRT_NONE;
     self->msaa_samples = pt.msaa_samples;
     self->screen = self;
+    self->root = self;
     self->clut = dev->clut;
 
     self->pm_type = pt.pixel_type;
