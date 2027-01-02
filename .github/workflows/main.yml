@@ -1,3 +1,4 @@
+# Build checks for supported platforms.
 name: Workflow
 
 on:
