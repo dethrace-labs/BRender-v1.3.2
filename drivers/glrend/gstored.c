@@ -25,7 +25,7 @@ static struct br_tv_template_entry templateEntries[] = {
 };
 #undef F
 
-static GLuint create_vao(HVIDEO hVideo, GLuint vbo_posn, GLuint vbo, GLuint ibo) {
+GLuint GeometryStoredGLCreateVAO(HVIDEO hVideo, GLuint vbo_posn, GLuint vbo, GLuint ibo) {
     GLuint vao;
     glGenVertexArrays(1, &vao);
     glBindVertexArray(vao);
@@ -165,7 +165,7 @@ br_geometry_stored* GeometryStoredGLAllocate(br_geometry_v1_model* gv1model, con
     self->gl_vbo_posn = build_vbo_posn(model, total_vertices);
     self->gl_vbo = build_vbo(model, total_vertices);
     self->gl_ibo = build_ibo(model, total_faces, self->groups);
-    self->gl_vao = create_vao(&r->pixelmap->screen->asFront.video, self->gl_vbo_posn, self->gl_vbo, self->gl_ibo);
+    self->gl_vao = GeometryStoredGLCreateVAO(&r->pixelmap->screen->asFront.video, self->gl_vbo_posn, self->gl_vbo, self->gl_ibo);
 
     glBindVertexArray(0);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);

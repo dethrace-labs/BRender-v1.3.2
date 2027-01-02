@@ -18,6 +18,7 @@ typedef struct _VIDEO {
     GLint maxFragmentUniformBlocks;
     GLint maxSamples;
     GLfloat maxAnisotropy;
+    GLfloat lineWidthRange[2];
 
     struct {
         GLuint program;
@@ -54,6 +55,13 @@ typedef struct _VIDEO {
 
         GLint mainTextureBinding;
     } brenderProgram;
+
+    /* Vertex buffers for lines (BR_RSTYLE_EDGES), filled on each draw */
+    struct {
+        GLuint vao;
+        GLuint vbo_posn;
+        GLuint vbo;
+    } lines;
 } VIDEO, *HVIDEO;
 
 #pragma pack(push, 16)

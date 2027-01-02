@@ -93,6 +93,7 @@ br_geometry_v1_model* GeometryV1ModelGLAllocate(br_renderer_facility* type, cons
  */
 br_geometry_stored* GeometryStoredGLAllocate(br_geometry_v1_model* gv1model, const char* id, br_renderer* r,
     struct v11model* model);
+GLuint GeometryStoredGLCreateVAO(HVIDEO hVideo, GLuint vbo_posn, GLuint vbo, GLuint ibo);
 
 /*
  * onscreen.c
@@ -132,9 +133,10 @@ void StateGLUpdateModel(state_cache* cache, state_matrix* matrix);
 void StateGLCopy(state_stack* dst, state_stack* src, uint32_t mask);
 
 /*
- * renderer.c
+ * v1model.c
  */
 void StoredGLRenderGroup(br_geometry_stored* self, br_renderer* renderer, const gl_groupinfo* groupinfo);
+void V1ModelGLRenderEdges(br_renderer* renderer, const struct v11model* model, br_renderer_state_stored* default_state);
 
 
 /*
