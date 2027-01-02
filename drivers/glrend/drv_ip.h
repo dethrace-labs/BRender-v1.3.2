@@ -25,6 +25,18 @@ GLuint VIDEOI_CreateAndCompileProgram(GLuint vert, GLuint frag);
 
 br_boolean VIDEOI_CompileDefaultShader(HVIDEO hVideo);
 
+/* gles2.c */
+extern int gGLRendGLES2;
+int GLES2_LoadProcs(void* (*load)(const char* name));
+br_boolean GLES2_CompileDefaultShader(HVIDEO hVideo);
+br_boolean GLES2_CompileBRenderShader(HVIDEO hVideo);
+void GLES2_FreePrograms(HVIDEO hVideo);
+void GLES2_UploadScene(HVIDEO hVideo, const shader_data_scene* s);
+void GLES2_UploadModel(HVIDEO hVideo, const shader_data_model* m);
+void GLScreen_Init(struct br_device_pixelmap* self);
+void GLScreen_Bind(struct br_device_pixelmap* screen);
+void GLScreen_Present(struct br_device_pixelmap* screen);
+
 br_boolean VIDEOI_CompileBRenderShader(HVIDEO hVideo, const char* vertPath, const char* fragPath);
 
 GLuint VIDEO_BrPixelmapToGLTexture(br_pixelmap* pm);

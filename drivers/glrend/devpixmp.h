@@ -102,6 +102,11 @@ typedef struct br_device_pixelmap {
 
             GLuint screen_buffer_vao, screen_buffer_ebo;
 
+            /* GLES 2.0 offscreen frame (gles2.c): rendered at the game resolution, scaled up at swap */
+            int off_on;
+            GLuint off_fbo, off_tex, off_depth;
+            int off_w, off_h;
+
             br_int_32 num_refs;
         } asFront;
         struct {

@@ -92,7 +92,7 @@ static void SetupFullScreenRectGeometry(br_device_pixelmap* self) {
         -1.0f, 1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, // bottom left
         -1.0f, -1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f, 1.0f // top left
     };
-    unsigned int indices[] = {
+    unsigned short indices[] = {
         0, 1, 3, // first triangle
         1, 2, 3  // second triangle
     };
@@ -138,7 +138,8 @@ void RenderFullScreenTextureToFrameBuffer(br_device_pixelmap* self, GLuint textu
     glUseProgram(self->asFront.video.defaultProgram.program);
     glUniform1f(self->asFront.video.defaultProgram.uFlipVertically, (float)flipVertically);
     glUniform1i(self->asFront.video.defaultProgram.uDiscardPurplePixels, discardPurplePixels);
-    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, 0);
+    self->asFront.video.es2.current = NULL; /* GLES 2.0 path: the brender program has to be bound again */
 
     glBindVertexArray(0);
     glEnable(GL_DEPTH_TEST);
@@ -201,6 +202,10 @@ br_device_pixelmap* DevicePixelmapGLAllocateFront(br_device* dev, br_output_faci
         goto cleanup_context;
     }
 
+    if (!GLES2_LoadProcs(DevicePixelmapGLGetGetProcAddress(self))) {
+        goto cleanup_context;
+    }
+
     self->asFront.gl_version = BrResStrDup(self, (char*)glGetString(GL_VERSION));
     self->asFront.gl_vendor = BrResStrDup(self, (char*)glGetString(GL_VENDOR));
     self->asFront.gl_renderer = BrResStrDup(self, (char*)glGetString(GL_RENDERER));
@@ -209,7 +214,9 @@ br_device_pixelmap* DevicePixelmapGLAllocateFront(br_device* dev, br_output_faci
     BrLogPrintf("GLREND: OpenGL Vendor   = %s\n", self->asFront.gl_vendor);
     BrLogPrintf("GLREND: OpenGL Renderer = %s\n", self->asFront.gl_renderer);
 
-    if (GLVersion.major < 3 || (GLVersion.major == 3 && GLVersion.minor < 1)) {
+    if (gGLRendGLES2) {
+        BrLogPrintf("GLREND: using the OpenGL ES 2.0 path\n");
+    } else if (GLVersion.major < 3 || (GLVersion.major == 3 && GLVersion.minor < 1)) {
         BR_FATAL2("GLREND: Got OpenGL %d.%d context, expected 3.1", GLVersion.major, GLVersion.minor);
         goto cleanup_context;
     }
@@ -218,16 +225,38 @@ br_device_pixelmap* DevicePixelmapGLAllocateFront(br_device* dev, br_output_faci
      * Get a copy of the extension list.
      * NULL-terminate so we can expose it as a BRT_POINTER_LIST.
      */
-    glGetIntegerv(GL_NUM_EXTENSIONS, &self->asFront.gl_num_extensions);
+    if (gGLRendGLES2) {
+        /* GLES 2.0: no glGetStringi, split the space separated list */
+        const char* all = (const char*)glGetString(GL_EXTENSIONS);
+        char* copy = BrResStrDup(self, (char*)(all ? all : ""));
+        int n = 0;
+        for (char* c = copy; *c; ++c)
+            if (*c != ' ' && (c == copy || c[-1] == ' '))
+                ++n;
+        self->asFront.gl_num_extensions = n;
+        self->asFront.gl_extensions = BrResAllocate(self, sizeof(char*) * (n + 1), BR_MEMORY_DRIVER);
+        n = 0;
+        for (char* c = copy; *c; ++c) {
+            if (*c == ' ') {
+                *c = '\0';
+            } else if (c == copy || c[-1] == '\0') {
+                self->asFront.gl_extensions[n++] = c;
+            }
+        }
+        self->asFront.gl_extensions[n] = NULL;
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    } else {
+        glGetIntegerv(GL_NUM_EXTENSIONS, &self->asFront.gl_num_extensions);
 
-    self->asFront.gl_extensions = BrResAllocate(self, sizeof(char*) * (self->asFront.gl_num_extensions + 1), BR_MEMORY_DRIVER);
-    for (GLuint i = 0; i < self->asFront.gl_num_extensions; ++i) {
-        const GLubyte* ext = glGetStringi(GL_EXTENSIONS, i);
-        self->asFront.gl_extensions[i] = BrResStrDup(self->asFront.gl_extensions, (char*)ext);
+        self->asFront.gl_extensions = BrResAllocate(self, sizeof(char*) * (self->asFront.gl_num_extensions + 1), BR_MEMORY_DRIVER);
+        for (GLuint i = 0; i < self->asFront.gl_num_extensions; ++i) {
+            const GLubyte* ext = glGetStringi(GL_EXTENSIONS, i);
+            self->asFront.gl_extensions[i] = BrResStrDup(self->asFront.gl_extensions, (char*)ext);
+        }
+        self->asFront.gl_extensions[self->asFront.gl_num_extensions] = NULL;
+
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     }
-    self->asFront.gl_extensions[self->asFront.gl_num_extensions] = NULL;
-
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
 
     if (VIDEO_Open(&self->asFront.video, pt.vertex_shader, pt.fragment_shader) == NULL) {
         /*
@@ -242,6 +271,7 @@ br_device_pixelmap* DevicePixelmapGLAllocateFront(br_device* dev, br_output_faci
     self->asFront.num_refs = 0;
 
     SetupFullScreenRectGeometry(self);
+    GLScreen_Init(self);
 
     ObjectContainerAddFront(self->output_facility, (br_object*)self);
     GL_CHECK_ERROR();
@@ -334,7 +364,9 @@ br_error BR_CMETHOD_DECL(br_device_pixelmap_glf, doubleBuffer)(br_device_pixelma
     // ensure all dirty pixel writes have been flushed
     BrPixelmapFlush((br_pixelmap*)src);
 
+    GLScreen_Present(self);
     DevicePixelmapGLSwapBuffers(self);
+    GLScreen_Bind(self);
 
     // prep for next frame
     BrRendererFrameBegin();
